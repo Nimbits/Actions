@@ -1,0 +1,93 @@
+name: 'Laravel Test'
+
+on:
+  workflow_call:
+    inputs:
+      php-version:
+        description: 'PHP version'
+        required: false
+        default: '8.5'
+        type: string
+      php-extensions:
+        description: 'PHP extensions, comma separated'
+        required: false
+        default: 'intl, pdo_pgsql, redis, zip'
+        type: string
+      postgres-version:
+        description: 'PostgreSQL major version'
+        required: false
+        default: '18'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:${{ inputs.postgres-version }}-alpine
+        env:
+          POSTGRES_DB: testing
+          POSTGRES_USER: testing
+          POSTGRES_PASSWORD: testing
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U testing -d testing"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: testing
+      DB_USERNAME: testing
+      DB_PASSWORD: testing
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: ${{ inputs.php-extensions }}
+          coverage: none
+
+      - name: Install
+        id: install
+        run: |
+          cp .env.example .env
+          composer install --no-interaction --prefer-dist
+          php artisan key:generate
+
+      - name: Code style (Pint)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: vendor/bin/pint --test
+
+      - name: Static analysis (PHPStan)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+
+      - name: Tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: php artisan test
+
+      - name: Migrations up and down
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          php artisan migrate:fresh --force
+          php artisan migrate:reset --force
+          php artisan migrate --force
+
+      - name: Production caches
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          php artisan optimize
+          php artisan route:list
+
+      - name: Known vulnerabilities
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: composer audit
