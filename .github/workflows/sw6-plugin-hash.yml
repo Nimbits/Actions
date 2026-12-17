@@ -1,0 +1,77 @@
+name: 'Register plugin security hash in the license tool'
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: 'string'
+      repo_name:
+        required: false
+        type: 'string'
+        default: ${{ github.event.repository.name }}
+    secrets:
+      PLUGIN_HASH_TOKEN:
+        required: true
+
+jobs:
+  register-hash:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download release zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PLUGIN_NAME: ${{ inputs.repo_name }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$PLUGIN_NAME.zip" --output "$RUNNER_TEMP/plugin.zip"
+          unzip -q "$RUNNER_TEMP/plugin.zip" -d "$RUNNER_TEMP/plugin"
+
+      - name: Calculate security hash
+        env:
+          PLUGIN_DIR: ${{ runner.temp }}/plugin/${{ inputs.repo_name }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 - > "$RUNNER_TEMP/plugin-hash.json" <<'EOF'
+          import hashlib, json, os
+
+          directory = os.environ['PLUGIN_DIR']
+          with open(os.path.join(directory, 'composer.json')) as handle:
+              composer = json.load(handle)
+
+          entries = []
+          for root, dirs, files in os.walk(directory):
+              dirs[:] = [d for d in dirs if d not in ('.git', 'node_modules')]
+              for name in files:
+                  path = os.path.join(root, name)
+                  with open(path, 'rb') as handle:
+                      digest = hashlib.sha256(handle.read()).hexdigest()
+                  entries.append((os.path.relpath(path, directory).replace(os.sep, '/').encode(), digest))
+          entries.sort(key=lambda entry: entry[0])
+          manifest = b''.join(path + b':' + digest.encode() + b'\n' for path, digest in entries)
+
+          print(json.dumps({
+              'name': composer['extra']['shopware-plugin-class'].split('\\')[-1],
+              'version': composer['version'],
+              'hash': hashlib.sha256(manifest).hexdigest(),
+              'description': 'GitHub release ' + os.environ['TAG'],
+          }))
+          EOF
+          cat "$RUNNER_TEMP/plugin-hash.json"
+
+      - name: Send hash to license tool
+        env:
+          PLUGIN_HASH_TOKEN: ${{ secrets.PLUGIN_HASH_TOKEN }}
+          LICENSE_TOOL_URL: https://license.nimbits-apps.com
+        run: |
+          if [ -z "$PLUGIN_HASH_TOKEN" ]; then
+            echo "::error::Secret PLUGIN_HASH_TOKEN is empty"
+            exit 1
+          fi
+
+          curl --fail-with-body -sS -X PUT "$LICENSE_TOOL_URL/api/plugin-hashes" \
+            -H "Authorization: Bearer $PLUGIN_HASH_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json" \
+            --data @"$RUNNER_TEMP/plugin-hash.json"

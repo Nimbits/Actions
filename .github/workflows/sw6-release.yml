@@ -11,8 +11,6 @@ on:
         required: true
       CURR_VAULT_TOKEN:
         required: true
-      PLUGIN_HASH_TOKEN:
-        required: false
 
 jobs:
   build:
@@ -41,50 +39,6 @@ jobs:
           # Find and delete all other files and directories at the root, except for the ${{ inputs.repo_name }} directory
           find . -mindepth 1 ! -regex "^./${{ inputs.repo_name }}\(/.*\)?$" -delete
           zip -r "/tmp/${{ inputs.repo_name }}-${{ github.ref_name }}.zip" "${{ inputs.repo_name }}"
-
-      - name: Register security hash in license tool
-        env:
-          PLUGIN_DIR: ${{ inputs.repo_name }}
-          PLUGIN_HASH_TOKEN: ${{ secrets.PLUGIN_HASH_TOKEN }}
-          LICENSE_TOOL_URL: https://license.nimbits-apps.com
-        run: |
-          if [ -z "$PLUGIN_HASH_TOKEN" ]; then
-            echo "::warning::PLUGIN_HASH_TOKEN not passed, security hash not registered in the license tool"
-            exit 0
-          fi
-
-          python3 - > /tmp/plugin-hash.json <<'EOF'
-          import hashlib, json, os
-
-          directory = os.environ['PLUGIN_DIR']
-          with open(os.path.join(directory, 'composer.json')) as handle:
-              composer = json.load(handle)
-
-          entries = []
-          for root, dirs, files in os.walk(directory):
-              dirs[:] = [d for d in dirs if d not in ('.git', 'node_modules')]
-              for name in files:
-                  path = os.path.join(root, name)
-                  with open(path, 'rb') as handle:
-                      digest = hashlib.sha256(handle.read()).hexdigest()
-                  entries.append((os.path.relpath(path, directory).replace(os.sep, '/').encode(), digest))
-          entries.sort(key=lambda entry: entry[0])
-          manifest = b''.join(path + b':' + digest.encode() + b'\n' for path, digest in entries)
-
-          print(json.dumps({
-              'name': composer['extra']['shopware-plugin-class'].split('\\')[-1],
-              'version': composer['version'],
-              'hash': hashlib.sha256(manifest).hexdigest(),
-              'description': 'GitHub release ' + os.environ['GITHUB_REF_NAME'],
-          }))
-          EOF
-
-          cat /tmp/plugin-hash.json
-          curl --fail-with-body -sS -X PUT "$LICENSE_TOOL_URL/api/plugin-hashes" \
-            -H "Authorization: Bearer $PLUGIN_HASH_TOKEN" \
-            -H "Content-Type: application/json" \
-            -H "Accept: application/json" \
-            --data @/tmp/plugin-hash.json
 
 
       - name: Upload binaries to release
